@@ -98,12 +98,10 @@ function aplicarCatalogo(d) {
   seed.produtos.forEach((sp) => {
     const p = d.produtos.find((x) => x.id === sp.id);
     if (p) {
-      p.ficha = sp.ficha.map((f) => ({ ...f }));
-      p.rendimento = sp.rendimento; p.tamanho = sp.tamanho; p.nome = sp.nome;
-      p.preco = sp.preco; p.promo = sp.promo; p.promoUnit = sp.promoUnit;
-      p.combo = sp.combo; p.comboQtd = sp.comboQtd; p.comboPreco = sp.comboPreco;
-      p.sabor = sp.sabor; p.porte = sp.porte;
-      p.emoji = sp.emoji; p.grad = sp.grad; p.cat = sp.cat; p.sku = sp.sku;
+      // Respeita as edições do dono no catálogo — só preenche campos faltando;
+      // não sobrescreve nome/preço/ficha que ele ajustou no painel.
+      ["nome", "sabor", "porte", "cat", "tamanho", "emoji", "grad", "sku", "preco", "tempo", "rendimento", "validade"].forEach((kk) => { if (p[kk] == null) p[kk] = sp[kk]; });
+      if (!Array.isArray(p.ficha) || p.ficha.length === 0) p.ficha = sp.ficha.map((f) => ({ ...f }));
     } else {
       d.produtos.push({ ...clone(sp), estoque: 0 });
     }
@@ -863,6 +861,62 @@ export function useERP() {
       log(d, `Estoque pronto ajustado — ${p.nome}: ${p.estoque}`);
     });
 
+  // --- Catálogo de produtos (CRUD pelo painel) ---
+  const limparFicha = (ficha) => (Array.isArray(ficha) ? ficha : [])
+    .map((f) => ({ id: f.id, qtd: Number(f.qtd) || 0 }))
+    .filter((f) => f.id && f.qtd > 0);
+
+  const criarProduto = (dados) =>
+    up((d) => {
+      const nome = (dados.nome || "").trim() || "Novo pudim";
+      const prod = {
+        id: "p_" + uid(),
+        nome,
+        sabor: (dados.sabor || "").trim() || "Outros",
+        porte: (dados.porte || "").trim() || "Individual",
+        cat: (dados.cat || "").trim() || "Especial",
+        tamanho: (dados.tamanho || "").trim() || "",
+        emoji: (dados.emoji || "🍮").trim() || "🍮",
+        grad: dados.grad || "linear-gradient(135deg,#C77B3B,#E0A45C)",
+        sku: (dados.sku || "").trim() || ("PUD-" + Date.now().toString().slice(-5)),
+        preco: Math.max(0, Number(dados.preco) || 0),
+        promo: null,
+        promoUnit: dados.promoUnit != null && dados.promoUnit !== "" ? Math.max(0, Number(String(dados.promoUnit).replace(",", ".")) || 0) : null,
+        combo: (dados.combo || "").trim() || null,
+        tempo: Number(dados.tempo) || 70,
+        rendimento: Number(dados.rendimento) || 1,
+        validade: Number(dados.validade) || 5,
+        estoque: 0,
+        ficha: limparFicha(dados.ficha),
+      };
+      d.produtos.push(prod);
+      log(d, `Produto cadastrado — ${nome}`);
+    });
+
+  const editarProduto = (id, dados) =>
+    up((d) => {
+      const p = d.produtos.find((x) => x.id === id);
+      if (!p) return;
+      if (dados.nome != null && dados.nome.trim()) p.nome = dados.nome.trim();
+      if (dados.sabor != null && dados.sabor.trim()) p.sabor = dados.sabor.trim();
+      if (dados.porte != null) p.porte = dados.porte.trim();
+      if (dados.cat != null && dados.cat.trim()) p.cat = dados.cat.trim();
+      if (dados.tamanho != null) p.tamanho = dados.tamanho.trim();
+      if (dados.emoji != null && dados.emoji.trim()) p.emoji = dados.emoji.trim();
+      if (dados.preco != null) p.preco = Math.max(0, Number(dados.preco) || 0);
+      if (dados.promoUnit !== undefined) p.promoUnit = (dados.promoUnit === "" || dados.promoUnit == null) ? null : Math.max(0, Number(String(dados.promoUnit).replace(",", ".")) || 0);
+      if (dados.combo !== undefined) p.combo = (dados.combo || "").trim() || null;
+      if (Array.isArray(dados.ficha)) p.ficha = limparFicha(dados.ficha);
+      log(d, `Produto atualizado — ${p.nome}`);
+    });
+
+  const excluirProduto = (id) =>
+    up((d) => {
+      const p = d.produtos.find((x) => x.id === id);
+      d.produtos = d.produtos.filter((x) => x.id !== id);
+      if (p) log(d, `Produto excluído — ${p.nome}`);
+    });
+
   // Aplica o catálogo de custos do seed (custos reais, gás, insumos novos)
   // sobre os dados atuais, SEM apagar vendas, clientes ou estoque.
   const sincronizarCatalogo = () =>
@@ -874,6 +928,7 @@ export function useERP() {
   return {
     db, theme, toggleTheme, resetar, sincronizarCatalogo, criarCliente, editarCliente, excluirCliente, limparExemplos, pedidoSite, produzir, marcarPago, marcarPendente,
     criarInsumo, editarInsumo, excluirInsumo, ajustarEstoqueProduto,
+    criarProduto, editarProduto, excluirProduto,
     buscarPedidosOnline: absorverPedidosOnline, previewImportacao, importarHistorico,
     // nuvem (login + sincronização)
     cloud,
