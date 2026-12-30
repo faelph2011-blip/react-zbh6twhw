@@ -124,6 +124,8 @@ export function useERP() {
   const loggedInRef = useRef(false);
   const pushTimer = useRef(null);
   const absorbRef = useRef(null);
+  const absorvendoRef = useRef(false);   // evita duas absorções ao mesmo tempo
+  const naoEnviadoRef = useRef(null);    // estado local ainda não confirmado na nuvem
   useEffect(() => { dbRef.current = db; }, [db]);
 
   const writeLocal = useCallback((next) => {
@@ -133,10 +135,12 @@ export function useERP() {
   // Envia o estado para a nuvem (com atraso, agrupando gravações seguidas).
   const schedulePush = useCallback((next) => {
     if (!cloudEnabled || !loggedInRef.current) return;
+    naoEnviadoRef.current = next;
     if (pushTimer.current) clearTimeout(pushTimer.current);
     pushTimer.current = setTimeout(async () => {
       setCloudStatus((s) => ({ ...s, syncing: true }));
       const r = await gravarEstado(next);
+      if (r.ok && naoEnviadoRef.current === next) naoEnviadoRef.current = null;
       // espelho público do estoque/preço para a loja do cliente refletir o painel
       gravarPublico(next.produtos).catch(() => {});
       setCloudStatus((s) => ({
@@ -683,18 +687,30 @@ export function useERP() {
     });
     // Envia o pedido para a nuvem (fila) para aparecer no painel do dono.
     // Segue mesmo se o dono não estiver logado — é o visitante inserindo.
-    enviarPedidoOnline({ numero, nome, tel, itens, forma: forma || null, criadoISO: hojeISO, ts })
-      .catch(() => {});
+    // Logado, o pedido já entrou direto no painel: mandar para a fila duplicaria.
+    if (!loggedInRef.current) enviarPedidoOnline({ numero, nome, tel, itens, forma: forma || null, criadoISO: hojeISO, ts })
+      .then((r) => { if (!r.ok) console.error("Pedido online não enviado ao painel:", r.erro); })
+      .catch((e) => console.error("Pedido online não enviado ao painel:", e));
     return numero;
   };
 
   // Painel do dono: puxa os pedidos feitos na loja online e os absorve no
   // ERP (cria cliente, pedido e recebível), gravando na nuvem compartilhada.
   const absorverPedidosOnline = async () => {
-    if (!cloudEnabled || !loggedInRef.current) return 0;
+    if (!cloudEnabled || !loggedInRef.current || absorvendoRef.current) return 0;
+    absorvendoRef.current = true;
+    try { return await absorverFila(); } finally { absorvendoRef.current = false; }
+  };
+  const absorverFila = async () => {
     const { data } = await puxarPedidosOnline();
     if (!data || !data.length) return 0;
-    const next = clone(dbRef.current);
+    // Parte sempre do estado mais recente da nuvem: a tela pode estar aberta há
+    // horas, e gravar a cópia dela apagaria o que outro aparelho lançou. Se há
+    // alteração local ainda não enviada, espera — o pedido continua na fila.
+    if (naoEnviadoRef.current) return 0;
+    const { data: nuvem, erro } = await puxarEstado();
+    if (erro || !nuvem || naoEnviadoRef.current || !loggedInRef.current) return 0;
+    const next = aplicarCatalogo(clone(nuvem));
     const idsOk = [];
     data.forEach((row) => {
       if (next.pedidos.some((p) => p.onlineId === row.id)) { idsOk.push(row.id); return; }
@@ -717,6 +733,7 @@ export function useERP() {
       idsOk.push(row.id);
     });
     setDb(next);
+    dbRef.current = next;
     writeLocal(next);
     const r = await gravarEstado(next);
     if (r.ok) {

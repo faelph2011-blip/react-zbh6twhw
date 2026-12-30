@@ -15,13 +15,11 @@ const TABELA = "pedidos_online";
 export async function enviarPedidoOnline(payload) {
   const sb = getSupabase();
   if (!sb) return { ok: false, erro: "offline" };
-  const { data, error } = await sb
-    .from(TABELA)
-    .insert({ payload })
-    .select("id")
-    .maybeSingle();
+  // Sem .select(): o visitante não tem permissão de leitura nesta tabela, e
+  // pedir a linha de volta faz o banco recusar a gravação inteira.
+  const { error } = await sb.from(TABELA).insert({ payload });
   if (error) return { ok: false, erro: error.message };
-  return { ok: true, id: data ? data.id : null };
+  return { ok: true };
 }
 
 // Painel (logado) lê os pedidos ainda não absorvidos.
